@@ -20,6 +20,9 @@ final class Band {
         return p.getInt("boot", -1) == boot(c) ? p.getInt("band", UNKNOWN) : UNKNOWN;
     }
 
+    /** The band last seen, also when that was before a restart. */
+    static int last(Context c) { return prefs(c).getInt("band", UNKNOWN); }
+
     static void save(Context c, int band) {
         prefs(c).edit().putInt("band", band).putInt("boot", boot(c)).apply();
     }

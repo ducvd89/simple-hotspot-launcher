@@ -29,25 +29,31 @@ import java.util.concurrent.Executors;
 
 public class HomeActivity extends Activity {
     static final int DIM = 0xFFA3AEC2;
-    private static final int CARD = 0xFF151C2A, EDGE = 0xFF232C3D, TEXT = 0xFFFFFFFF,
+    private static final int CARD = 0xFF151C2A, EDGE = 0xFF232C3D, BUTTON = 0xFF1F283A, TEXT = 0xFFFFFFFF,
             GREEN = 0xFF3FCF9B, BLUE = 0xFF3D9BF0, AMBER = 0xFFFFB84D, RED = 0xFFFF6B6B;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private Slider to5, to2, off;
-    private TextView bandNote, timer, temp, time, left, reset;
+    private TextView bandNote, timer, usb, temp, time, left, reset;
     private Gauge batteryRing, dataRing;
     /** Everything on the screen, for the picture shown while switching. */
     private ScrollView page;
     private int band = Band.UNKNOWN;
     /** When the band was last looked up by itself, so a failed look-up can't loop. */
     private static long checkedAt = -60000;
+    /** When this screen came to the front, or 0 while something else is on top. */
+    private long shownAt;
+    /** Until when a USB change is still under way. */
+    private long usbBusyUntil;
+    private boolean usbWanted;
     private boolean turningOn;
     /** Band being turned on from off, or UNKNOWN. */
     private int turningOnBand = Band.UNKNOWN;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        ((App) getApplication()).start();
         setRequestedOrientation(landscape() ? ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
                 : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         build();
@@ -87,11 +93,18 @@ public class HomeActivity extends Activity {
         bandNote.setGravity(Gravity.CENTER);
         bandNote.setPadding(0, dp(8), 0, dp(8));
         if (wide) wifi.addView(new Space(this), new LinearLayout.LayoutParams(-1, 0, 1));
-        timer = text(wifi, 15, DIM);
-        button(timer, R.drawable.ic_timer);
-        timer.setBackground(round(0xFF1F283A, 22));
+        LinearLayout extras = new LinearLayout(this);
+        wifi.addView(extras, new LinearLayout.LayoutParams(-1, dp(44)));
+        timer = text(extras, 15, DIM);
+        timer.setBackground(round(BUTTON, 22));
         timer.setOnClickListener(v -> setTimer());
-        wifi.updateViewLayout(timer, new LinearLayout.LayoutParams(-1, dp(44)));
+        timer.setLayoutParams(new LinearLayout.LayoutParams(0, -1, 1));
+        usb = text(extras, 15, DIM);
+        usb.setOnClickListener(v -> toggleUsb());
+        LinearLayout.LayoutParams up = new LinearLayout.LayoutParams(0, -1, 1);
+        up.leftMargin = dp(8);
+        usb.setLayoutParams(up);
+        showUsb();
 
         LinearLayout side = column();
         LinearLayout.LayoutParams sp = wide ? new LinearLayout.LayoutParams(0, -1, 1) : new LinearLayout.LayoutParams(-1, 0, 1);
@@ -139,6 +152,10 @@ public class HomeActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        IntentFilter f = new IntentFilter("android.net.wifi.WIFI_AP_STATE_CHANGED");
+        f.addAction(Hotspot.USB_STATE);
+        f.addAction(Hotspot.TETHER_STATE);
+        registerReceiver(changes, f);
         handler.post(refresh);
         handler.post(clock);
     }
@@ -146,16 +163,24 @@ public class HomeActivity extends Activity {
     @Override protected void onStop() {
         super.onStop();
         unregisterReceiver(battery);
+        unregisterReceiver(changes);
         handler.removeCallbacks(refresh);
         handler.removeCallbacks(clock);
     }
 
+    @Override protected void onResume() { super.onResume(); shownAt = SystemClock.elapsedRealtime(); BandService.questionOpen = false; }
+    @Override protected void onPause() { shownAt = 0; super.onPause(); }
     @Override protected void onDestroy() { super.onDestroy(); worker.shutdown(); }
     /** This is the home screen: there is nothing to go back to. */
     @Override public void onBackPressed() { }
 
     private final BroadcastReceiver battery = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) { showBattery(); }
+    };
+
+    /** Wi-Fi, the USB cable or USB tethering changed. */
+    private final BroadcastReceiver changes = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) { showUsb(); refreshNow(); }
     };
 
     private final Runnable refresh = new Runnable() {
@@ -170,7 +195,7 @@ public class HomeActivity extends Activity {
                 long total = bytes;
                 handler.post(() -> { showBand(b); showData(ok, total); });
             });
-            handler.postDelayed(this, 10000);
+            handler.postDelayed(this, band == Band.UNKNOWN ? 2000 : 10000);
         }
     };
 
@@ -182,11 +207,12 @@ public class HomeActivity extends Activity {
         bandNote.setText(BandService.message != null ? BandService.message
                 : now == Band.GHZ5 ? "Faster, shorter range. Indoor use only."
                 : now == Band.GHZ2 ? "Longer range, slower. Works outdoors."
-                : now == Band.OFF ? "Slide a band to turn Wi-Fi back on." : "Wi-Fi is on.");
-        // Not known yet (first use or after a reboot): look it up once Wi-Fi has settled.
+                : now == Band.OFF ? "Slide a band to turn Wi-Fi on." : BandService.instance != null ? "Wi-Fi is on. Checking the band…" : "Wi-Fi is on.");
+        // Not known yet (first use or after a restart): look it up once this screen has settled.
         long up = SystemClock.elapsedRealtime();
-        if (now == Band.UNKNOWN && BandService.message == null && BandService.instance != null
-                && up > 90000 && up - checkedAt > 60000
+        if (now == Band.UNKNOWN && BandService.message == null && BandService.instance != null && !BootReceiver.holding()
+                && shownAt != 0 && up - shownAt > 3000 && up - checkedAt > 60000
+                && BandService.instance.canLookUp()
                 && !getSystemService(KeyguardManager.class).isKeyguardLocked()) {
             checkedAt = up;
             BandService.instance.switchTo(Band.UNKNOWN, page, null);
@@ -197,12 +223,37 @@ public class HomeActivity extends Activity {
         @Override public void run() {
             long s = (OffTimer.left(HomeActivity.this) + 999) / 1000;
             timer.setTextColor(s == 0 ? DIM : AMBER);
-            timer.setText(s == 0 ? "Set auto-off timer"
-                    : String.format(Locale.US, "Wi-Fi off in %d:%02d:%02d", s / 3600, s / 60 % 60, s % 60));
+            timer.setText(s == 0 ? "Auto-off timer"
+                    : String.format(Locale.US, "Off in %d:%02d:%02d", s / 3600, s / 60 % 60, s % 60));
             button(timer, R.drawable.ic_timer);
+            if (usbBusyUntil != 0) showUsb();
             handler.postDelayed(this, 1000);
         }
     };
+
+    /** Only usable while plugged into a device; a charger alone doesn't count. */
+    private void showUsb() {
+        boolean on = Hotspot.usbShared(this), plugged = Hotspot.usbPlugged(this);
+        // Switching restarts the USB connection, so for a moment it looks unplugged.
+        boolean busy = SystemClock.elapsedRealtime() < usbBusyUntil && !(on == usbWanted && plugged);
+        if (!busy) usbBusyUntil = 0;
+        boolean lit = !busy && on && plugged;
+        usb.setEnabled(plugged && !busy);
+        usb.setAlpha(plugged || busy ? 1 : 0.4f);
+        usb.setTextColor(lit ? TEXT : DIM);
+        usb.setText(busy ? (usbWanted ? "Turning on…" : "Turning off…") : lit ? "USB is on" : "USB tethering");
+        usb.setBackground(round(lit ? 0xFF2563EB : BUTTON, 22));
+        button(usb, R.drawable.ic_usb);
+    }
+
+    private void toggleUsb() {
+        if (!canControl()) return;
+        usbWanted = !Hotspot.usbShared(this);
+        usbBusyUntil = SystemClock.elapsedRealtime() + 12000;
+        if (usbWanted) Hotspot.usbOn(this, () -> { usbBusyUntil = 0; showUsb(); });
+        else Hotspot.usbOff(this);
+        showUsb();
+    }
 
     private void setTimer() {
         if (!canControl()) return;
@@ -245,10 +296,10 @@ public class HomeActivity extends Activity {
         handler.post(refresh);
     }
 
-    /** Turning Wi-Fi on or off needs "Modify system settings"; asks for it when it's missing. */
+    /** Turning Wi-Fi or USB tethering on or off needs "Modify system settings"; asks for it when it's missing. */
     private boolean canControl() {
         if (Hotspot.allowed(this)) return true;
-        new AlertDialog.Builder(this).setTitle("Allow Wi-Fi on and off")
+        new AlertDialog.Builder(this).setTitle("Allow turning things on and off")
                 .setMessage("Android needs your OK once. On the next screen, turn on the switch for Simple Hotspot.")
                 .setPositiveButton("Open", (d, w) -> startActivity(Hotspot.permissionScreen(this)))
                 .setNegativeButton("Cancel", null).show();
@@ -328,6 +379,7 @@ public class HomeActivity extends Activity {
     private void choose(int wanted) {
         BandService s = BandService.instance;
         if ((s != null && s.isRunning()) || turningOn) return;
+        BootReceiver.release();
         if (s == null) {
             new AlertDialog.Builder(this)
                     .setTitle("Allow the band switch")
@@ -417,7 +469,7 @@ public class HomeActivity extends Activity {
         t.setGravity(Gravity.CENTER);
         t.setPadding(0, 0, 0, 0);
         android.graphics.drawable.Drawable d = getDrawable(icon).mutate();
-        d.setTint(DIM);
+        d.setTint(t.getCurrentTextColor());
         d.setBounds(0, 0, dp(18), dp(18));
         s.setSpan(new CenteredIcon(d), 0, 1, 0);
         t.setText(s);

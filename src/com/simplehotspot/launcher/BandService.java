@@ -49,6 +49,10 @@ public class BandService extends AccessibilityService {
     private int step;
     private long deadline, savedAt, homeAt;
     private boolean running, sawDown;
+    /** Samsung has asked where the device is used, which it does after a restart on 5 GHz. */
+    private boolean asked;
+    /** That question is on the screen now. */
+    static boolean questionOpen;
 
     @Override protected void onServiceConnected() { instance = this; }
     @Override public boolean onUnbind(Intent i) { stop(); instance = null; return false; }
@@ -66,6 +70,7 @@ public class BandService extends AccessibilityService {
             // Samsung's launcher opening because Home was tapped, not because it was asked for.
             if (SystemClock.elapsedRealtime() - homeAt < 1500) { homeAt = 0; goHome(); }
         } else if (screen.endsWith(".WifiApWarning")) {
+            asked = questionOpen = true;
             Band.save(this, Band.UNKNOWN);
         } else if (screen.endsWith(".WifiSettingsActivity")) {
             // The band may have been changed by hand; note what the screen says.
@@ -80,6 +85,11 @@ public class BandService extends AccessibilityService {
     @Override public void onInterrupt() { }
 
     boolean isRunning() { return running; }
+
+    /** False while Samsung's question is still expected, so that a look-up can't hide it. */
+    boolean canLookUp() {
+        return !running && (asked || Band.last(this) != Band.GHZ5 || SystemClock.elapsedRealtime() > 60000);
+    }
 
     /**
      * Switches to a band, or only reads the current one for UNKNOWN. Meanwhile a picture of the
