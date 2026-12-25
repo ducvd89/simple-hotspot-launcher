@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Simple Hotspot</string>
+    <string name="service_name">Wi-Fi band switch</string>
+    <string name="service_desc">Changes the Wi-Fi band by pressing the buttons in Samsung\'s own Wi-Fi settings for you, and makes the Home button open Simple Hotspot. It only looks at Samsung\'s hotspot app and the Home button.</string>
+    <style name="Theme.Home" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:colorAccent">#5CB8FF</item>
+        <item name="android:statusBarColor">#0F1828</item>
+        <item name="android:navigationBarColor">#05070C</item>
+        <item name="android:alertDialogTheme">@style/Theme.Home.Dialog</item>
+    </style>
+    <style name="Theme.Home.Dialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/dialog_background</item>
+        <item name="android:colorAccent">#5CB8FF</item>
+    </style>
+</resources>
